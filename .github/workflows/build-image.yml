@@ -211,7 +211,7 @@ jobs:
           severity: ${{ inputs.trivy-severity }}
           ignore-unfixed: ${{ inputs.trivy-ignore-unfixed }}
           cache: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.fork) }}
-          version: v0.76.2
+          version: v0.77.0
 
       # Opt-in (kev-gate). Docker Scout's "no high-profile vulnerabilities" policy: no
       # finding, of any severity and fixed or not, may be in CISA's KEV catalog. Trivy
@@ -226,7 +226,7 @@ jobs:
           exit-code: "0"
           scanners: vuln
           cache: false
-          version: v0.76.2
+          version: v0.77.0
 
       - name: KEV gate
         if: inputs.kev-gate
@@ -286,7 +286,7 @@ jobs:
           scanners: license
           severity: CRITICAL
           cache: false
-          version: v0.76.2
+          version: v0.77.0
         env:
           TRIVY_CONFIG: ${{ runner.temp }}/trivy-license.yaml
 
@@ -353,7 +353,7 @@ jobs:
         if: inputs.push && inputs.cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
-          cosign-release: v3.1.5
+          cosign-release: v3.1.6
 
       - name: Sign image (keyless)
         if: inputs.push && inputs.cosign
