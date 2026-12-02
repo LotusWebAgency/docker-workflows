@@ -76,7 +76,7 @@ Pushes the caller's `DOCKERHUB.md` to the image's Docker Hub description. Run it
     uses: vdementev/docker-workflows/.github/workflows/sync-description.yml@v1
     with:
       image: angie
-      short-description: "Alpine Angie reverse-proxy…"
+      short-description: "Debian-slim Angie reverse proxy…"
     secrets: inherit
 ```
 
@@ -95,14 +95,14 @@ Housekeeping for the caller's GitHub Actions cache. Call it from a daily `schedu
 
 ## Caller pattern
 
-Each image repo carries one thin `ci.yml` triggered by `pull_request`, `push` to `main`, and `workflow_dispatch`, with a computed publish flag:
+Each image repo carries one thin `ci.yml` triggered by `pull_request`, `push` to `main`, `workflow_dispatch` and a weekly `schedule`, with a computed publish flag:
 
 ```yaml
     with:
       push: ${{ github.event_name != 'pull_request' }}
 ```
 
-Pull requests build, test, and scan without publishing; pushes to `main` (and manual dispatches) publish, sign, and sync the description.
+Pull requests build, test, and scan without publishing; pushes to `main`, the weekly schedule and manual dispatches publish, sign, and sync the description.
 
 ## Versioning
 
@@ -119,11 +119,12 @@ Images are signed with Cosign (keyless, GitHub OIDC). Verify:
 ```sh
 cosign verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity-regexp 'github.com/vdementev/' \
+  --certificate-identity-regexp '^https://github\.com/vdementev/docker-workflows/\.github/workflows/build-image\.yml@' \
+  --certificate-github-workflow-repository vdementev/<image>-docker \
   dementev/<image>@<digest>
 ```
 
-The certificate identity is the called `build-image.yml`, not the caller's workflow. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow and pin the caller repo:
+The certificate identity is the called `build-image.yml`, not the caller's workflow; pin the caller repo as shown. For `LotusWebAgency/*` callers, which use the mirror, match the mirror's workflow instead:
 
 ```sh
 cosign verify \
@@ -145,6 +146,7 @@ These workflows build and publish:
 | [`dementev/nginx`](https://hub.docker.com/r/dementev/nginx) — [source](https://github.com/vdementev/nginx-docker) | Static sites and SPAs behind that proxy — brotli/zstd siblings, Prometheus stub_status |
 | [`dementev/mysql-percona`](https://hub.docker.com/r/dementev/mysql-percona) — [source](https://github.com/vdementev/mysql-percona-docker) | Percona Server for MySQL 8.4 LTS, XtraBackup built in, no root inside |
 | [`dementev/adminer`](https://hub.docker.com/r/dementev/adminer) — [source](https://github.com/vdementev/adminer-docker) | Adminer 6 with every driver it supports, for reaching any of the above |
+| [`lotuswebagency/nginx-nodejs`](https://hub.docker.com/r/lotuswebagency/nginx-nodejs) — [source](https://github.com/LotusWebAgency/nginx-nodejs) | Rootless Node.js runtime behind Nginx, with sanitized logs and optional Loki delivery (through the `LotusWebAgency/docker-workflows` mirror) |
 
 ## Maintainer
 
