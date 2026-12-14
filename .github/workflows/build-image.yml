@@ -1,6 +1,9 @@
 # Reusable build → test → scan → publish pipeline for dementev/* Docker Hub images.
 # Callers pass image name, tag spec, and push=true/false; see README.md.
 #
+# Docs-only changes (see docs-paths) skip the build job, so a README edit neither rebuilds
+# nor republishes an image. Schedule, dispatch and every other event always build.
+#
 # Policy: every action is pinned to a full commit SHA (see the 2026-03 trivy-action
 # tag-hijack, GHSA-69fq-xp46-6x23). Bump pins by editing the SHA and the version comment.
 name: build-image
@@ -110,6 +113,21 @@ on:
         required: false
         type: string
         default: ""
+      docs-paths:
+        description: |
+          Newline-separated bash glob patterns (case-style, so * also matches /) for files
+          that are documentation only. On pull_request and push runs the build is skipped
+          when every changed file matches one of them; any other file, or a comparison that
+          cannot be made, builds. Schedule, dispatch and other events always build.
+        required: false
+        type: string
+        default: |
+          *.md
+          LICENSE
+          docs/*
+          .gitignore
+          renovate.json
+          .github/ISSUE_TEMPLATE/*
     # Optional so callers that keep them in `environment` pass none: a job
     # inside an environment reads that environment's secrets instead.
     secrets:
@@ -119,7 +137,85 @@ on:
         required: false
 
 jobs:
+  # Cheap gate in front of the build. The build job below is skipped (not absent), so a
+  # required check on it is satisfied and the caller's `needs: build` jobs still run.
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      build: ${{ steps.diff.outputs.build }}
+    steps:
+      - name: Classify changed files
+        id: diff
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_HEAD: ${{ github.sha }}
+          DOCS_PATHS: ${{ inputs.docs-paths }}
+        run: |
+          set -uo pipefail
+
+          # Anything unexpected falls through to building: a skipped build must be provable.
+          finish() {
+            echo "build=$1" >> "$GITHUB_OUTPUT"
+            echo "$2"
+            echo "$2" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          case "$EVENT" in
+            pull_request) base="$PR_BASE"; head="$PR_HEAD" ;;
+            push) base="$PUSH_BEFORE"; head="$PUSH_HEAD" ;;
+            *) finish true "Build required ($EVENT run)" ;;
+          esac
+          [ -n "${base//0/}" ] || finish true "Build required (no previous commit to compare: new branch)"
+
+          # Same-repo compare, no checkout. A rename lists both names, so moving a file
+          # out of a docs path (or into one) is judged by both ends.
+          if ! files="$(gh api --paginate "repos/$REPO/compare/$base...$head?per_page=100" \
+            --jq '.files[]? | .filename, (.previous_filename // empty)')"; then
+            finish true "Build required (compare $base...$head failed)"
+          fi
+          files="$(printf '%s\n' "$files" | awk 'NF && !seen[$0]++')"
+          [ -n "$files" ] || finish true "Build required (compare reports no changed files)"
+          # The compare API lists at most 300 files per page; a list that long may be cut off.
+          [ "$(printf '%s\n' "$files" | wc -l)" -lt 300 ] || finish true "Build required (file list may be truncated)"
+
+          patterns=()
+          while IFS= read -r line; do
+            line="${line#"${line%%[![:space:]]*}"}"
+            line="${line%"${line##*[![:space:]]}"}"
+            [ -z "$line" ] || patterns+=("$line")
+          done <<<"$DOCS_PATHS"
+
+          is_doc() {
+            local p
+            for p in "${patterns[@]}"; do
+              # shellcheck disable=SC2254 # the unquoted pattern is the point
+              case "$1" in $p) return 0 ;; esac
+            done
+            return 1
+          }
+
+          while IFS= read -r f; do
+            if ! is_doc "$f"; then
+              finish true "Build required ($f is not a docs path)"
+            fi
+          done <<<"$files"
+          count="$(printf '%s\n' "$files" | wc -l)"
+          listed="$(printf '%s\n' "$files" | head -n 20 | paste -sd, - | sed 's/,/, /g')"
+          [ "$count" -le 20 ] || listed="$listed, ... ($count files)"
+          finish false "Build skipped (docs-only: $listed)"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.build == 'true'
     runs-on: ubuntu-latest
     environment: ${{ inputs.push && inputs.environment || '' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
