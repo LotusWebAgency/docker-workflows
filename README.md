@@ -25,11 +25,28 @@ jobs:
     secrets: inherit
 ```
 
-Key inputs (see the workflow file for the full list): `namespace` (defaults to the `DOCKERHUB_USERNAME` secret), `dockerfile`, `context`, `target` (Dockerfile stage), `platforms`, `build-args`, `labels` (metadata-action spec), `cache-scope` (set per matrix entry; the GHA cache scope rotates daily so package layers cannot go stale; only pull-request (not fork) and push runs use the cache, scheduled and manual runs build cold), `test-command` (runs with `$IMAGE` pointing at the locally built amd64 image), `version-command` / `version-tag-suffix`, `trivy-severity` / `trivy-ignore-unfixed`, `kev-gate`, `license-gate`, `cosign`, `timeout-minutes`.
+Key inputs (see the workflow file for the full list): `namespace` (defaults to the `DOCKERHUB_USERNAME` secret), `dockerfile`, `context`, `target` (Dockerfile stage), `platforms`, `build-args`, `labels` (metadata-action spec), `cache-scope` (set per matrix entry; the GHA cache scope rotates daily so package layers cannot go stale; only pull-request (not fork) and push runs use the cache, scheduled and manual runs build cold), `test-command` (runs with `$IMAGE` pointing at the locally built amd64 image), `version-command` / `version-tag-suffix`, `docs-paths`, `trivy-severity` / `trivy-ignore-unfixed`, `kev-gate`, `license-gate`, `cosign`, `timeout-minutes`.
 
 `environment` (a caller-repo environment holding `DOCKERHUB_USERNAME`/`DOCKERHUB_TOKEN`, e.g. `release` restricted to `main`): `build-image.yml` enters it only when `push` is true, so pull-request runs never see the credentials. `sync-description.yml` takes the same input. The caller must still pass `secrets: inherit`: a called workflow resolves environment secrets only through inherited secrets ([actions/runner#4453](https://github.com/actions/runner/issues/4453)).
 
 `secrets: inherit` only reaches workflows owned by the same account or organization. That is why this repo is mirrored to [LotusWebAgency/docker-workflows](https://github.com/LotusWebAgency/docker-workflows), with identical commits and tags: `LotusWebAgency/*` images call the mirror. Both remotes are pushed together; never change one alone.
+
+### Skipping docs-only changes
+
+A first job, `changes`, decides whether the build job runs. On `pull_request` it compares the PR's base with its head, on `push` it compares `github.event.before` with the pushed SHA (GitHub compare API, no checkout). If every changed file matches `docs-paths`, the build job is skipped: nothing is built, scanned or published. A job skipped by `if` counts as passing for a required check, so branch protection on `build / build` stays satisfiable, which a `paths-ignore` on the caller would not do. The caller's `needs: build` jobs still run, so a merged `DOCKERHUB.md` edit reaches Docker Hub through `sync-description.yml` without a rebuild.
+
+`docs-paths` is a newline-separated list of bash `case` patterns (`*` also matches `/`); the default is:
+
+```
+*.md                          # any depth: README, DOCKERHUB, SECURITY, SUPPORT
+LICENSE
+docs/*
+.gitignore
+renovate.json
+.github/ISSUE_TEMPLATE/*
+```
+
+One changed file outside the list builds, and so does anything the job cannot prove: a rename counts both names, and an all-zero `before` (new branch), a failed compare or a file list that may be truncated (300 files or more) builds. `schedule`, `workflow_dispatch` and every other event always build, so the weekly rebuild stays and a rebuild-only release is `gh workflow run ci.yml --ref main`. The job summary states the outcome: `Build skipped (docs-only: ...)` or `Build required (<file> is not a docs path)`. Tests, Dockerfiles, configs and workflows are never docs.
 
 ### Version tags
 
@@ -68,7 +85,7 @@ Both are off by default, so existing callers are unchanged. They run right after
 
 ### `sync-description.yml`
 
-Pushes the caller's `DOCKERHUB.md` to the image's Docker Hub description. Run it `needs:`-after the build job on publish.
+Pushes the caller's `DOCKERHUB.md` to the image's Docker Hub description. Run it `needs:`-after the build job on publish; it also runs after a docs-only push whose build was skipped.
 
 ```yaml
   sync-description:
@@ -102,7 +119,7 @@ Each image repo carries one thin `ci.yml` triggered by `pull_request`, `push` to
       push: ${{ github.event_name != 'pull_request' }}
 ```
 
-Pull requests build, test, and scan without publishing; pushes to `main`, the weekly schedule and manual dispatches publish, sign, and sync the description.
+Pull requests build, test, and scan without publishing; pushes to `main`, the weekly schedule and manual dispatches publish, sign, and sync the description. Docs-only pull requests and pushes skip the build and, on `main`, only sync the description.
 
 ## Versioning
 
